@@ -33,6 +33,9 @@ loggers:
     level: INFO
     handlers: [clientresponse]
     propagate: no
+  dnsss.srvlib:
+    level: WARNING
+    handlers: [default]
 root:
   level: INFO
   handlers: [default]

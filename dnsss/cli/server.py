@@ -17,9 +17,10 @@ class ServerOptions(ClientServerBaseOptions):
     port: Port = Field(
         default=settings.LISTEN_PORT,
         description=f'Listen port, default {settings.LISTEN_PORT}')
-    srvsort: bool = Field(
-        default=False,
-        description='Sort SRV records by values')
+    workers: int = Field(
+        default=4,
+        gt=0,
+        description='Worker pool size')
 
 class ServerCommand(ClientServerBaseCommand[ServerOptions]):
     options_model: ClassVar = ServerOptions
@@ -33,7 +34,7 @@ class ServerCommand(ClientServerBaseCommand[ServerOptions]):
         arg = parser.add_argument
         arg('--port', '-p')
         arg('--address', '-b')
-        arg('--srvsort', '-S', action='store_true')
+        arg('--workers', '-w')
 
     def setup(self) -> None:
         super().setup()
@@ -44,15 +45,13 @@ class ServerCommand(ClientServerBaseCommand[ServerOptions]):
             port=self.opts.port,
             resolver=self.resolver,
             reports=True,
-            table=self.opts.table,
-            srvsort=self.opts.srvsort)
+            table=self.opts.table)
 
     def reload(self) -> None:
         super().reload()
         # Update reference after reload
         self.server.resolver = self.resolver
         self.server.table = self.opts.table
-        self.server.srvsort = self.opts.srvsort
 
     def run(self) -> None:
         self.server.start()
