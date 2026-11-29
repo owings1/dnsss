@@ -6,9 +6,10 @@ lazy import json
 lazy from collections import deque
 lazy from threading import Semaphore
 
-lazy from dns.flags import Flag
-lazy from dnslib import (CLASS, EDNS0, QTYPE, RR, DNSBuffer, DNSHeader,
-                         DNSRecord)
+lazy import dns.message
+lazy import dns.rcode
+lazy import dns.rrset
+lazy from dns.message import Message
 
 from . import settings
 from .models import *
@@ -55,7 +56,7 @@ class DualServer:
           ip=self.address,
           port=self.port,
           acl=['::/0' if self.address.version == 6 else '0.0.0.0/0']),
-        dispatcher=Dispatcher(server=self),
+        dispatcher=Dispatcher(server=self, proto=proto),
         queue=self.pool,
         connpool=Semaphore(0x100) if proto == 'TCP' else None,
       )
@@ -72,20 +73,15 @@ class DualServer:
       listener.stop()
     self.pool.stop()
 
-  def report(self, handler: Handler) -> None:
-    if not (rep := handler.response):
-      return
-    data = dict(
-      peer=handler.req.addr[0],
-      proto=type(handler.req).__name__.removesuffix('Request'),
-      query=rep.report())
-    extra = data|dict(ername='')|data['query']|rep.q.report()|dict(
-      id=handler.reply.header.id,
-      tag=rep.tag,
-      rrjson=json.dumps(rep.rrset),
-      arjson=json.dumps(rep.arset),
-      aujson=json.dumps(rep.auset))
-    replog.info('%(code)s', dict(code=rep.code), extra=extra)
+  def report(self, response: Response) -> None:
+    data = dict(response=response.report())
+    extra = data|dict(ername='')|data['response']|response.q.report()|dict(
+      id=response.id,
+      tag=response.tag,
+      rrjson=json.dumps(response.rrset),
+      arjson=json.dumps(response.arset),
+      aujson=json.dumps(response.auset))
+    replog.info('%(code)s', dict(code=response.code), extra=extra)
     data |= self.resolver.report(table=self.table)
     self.reports.append(dict(data))
 
@@ -93,90 +89,64 @@ class Dispatcher:
   REQFLAGS: ClassVar = W_NONE
   REPFLAGS: ClassVar = W_NONE
 
-  def __init__(self, *, server: DualServer):
+  def __init__(self, *, server: DualServer, proto: Proto) -> None:
     self.server = server
+    self.proto = proto
 
   def dispatch(self, req: WireRequest, rep: WireResponse) -> None:
-    handler = Handler(req, rep, resolver=self.server.resolver)
-    handler.handle()
-    self.server.report(handler)
-
-class Handler:
-  edns0: EDNS0|None = settings.EDNS_BUFSIZE and EDNS0(udp_len=settings.EDNS_BUFSIZE) or None
-
-  def __init__(self, req: WireRequest, rep: WireResponse, *, resolver: ResolverType):
-    self.req = req
-    self.rep = rep
-    self.resolver = resolver
-    self.response: Response|None = None
-    # This buffer is just to track the message size, and is not actually sent.
-    self.rbuf = DNSBuffer()
-
-  def handle(self) -> None:
-    request = DNSRecord.parse(self.req.data())
-    reply = self.resolve(request)
-    self.rep.send(reply.pack())
-
-  def resolve(self, request: DNSRecord) -> DNSRecord:
-    header = DNSHeader(id=request.header.id, qr=1, rd=request.header.rd)
-    self.reply = reply = DNSRecord(header=header, q=request.q)
-    header.pack(self.rbuf)
-    request.q.pack(self.rbuf)
-    if self.edns0:
-      reply.add_ar(self.edns0)
-      self.edns0.pack(self.rbuf)
+    data = req.data()
+    try:
+      msg = dns.message.from_wire(data)
+    except Exception:
+      logger.debug(f'Malformed payload', exc_info=True)
+      return
+    rpl = dns.message.make_response(msg)
+    try:
+      rrset = msg.question[0]
+    except IndexError:
+      rpl.set_rcode(dns.rcode.Rcode.FORMERR)
+      rep.send(rpl.to_wire())
+      return
+    qname = rrset.name.to_text().lower()
+    response = None
+    if msg.edns >= 0 and settings.EDNS_BUFSIZE:
+      rpl.use_edns(edns=0, payload=settings.EDNS_BUFSIZE)
     try:
       q = Question(
-        qname=str(request.q.qname),
-        rdtype=QTYPE[request.q.qtype],
-        rdclass=CLASS[request.q.qclass],
-        flags=0x100 * bool(header.rd))
-      self.response = rep = self.resolver.query(q)
-      rep.id = header.id
-      code = rep.code
-      flag = Flag(rep.flags)
-      header.ra = Flag.RA in flag
-      header.ad = Flag.AD in flag
-      header.cd = Flag.CD in flag
-      header.aa = Flag.AA in flag
-      header.tc = Flag.TC in flag
+        id=msg.id,
+        qname=qname,
+        rdtype=rrset.rdtype.name,
+        rdclass=rrset.rdclass.name,
+        flags=msg.flags)
+      response = self.server.resolver.query(q)
+      logger.info(f'{q.id=} {response.id=}')
+      response.proto = self.proto
+      response.peer = req.addr[0]
+      response.id = msg.id
+      code = response.code
+      rpl.flags |= response.flags
       if code is code.NOERROR:
         if q.rdtype is RdType.SVCB:
           code = code.NOTIMP
         else:
-          self.addanswers()
+          self.addanswers(rpl, response)
       elif code is code.NXDOMAIN:
-        self.addanswers()
+        self.addanswers(rpl, response)
     except:
-      logger.exception(f'{request=} response={self.response}')
+      logger.exception(f'{response=}')
       code = Rcode.SERVFAIL
-    reply.header.rcode = int(code)
-    return reply
+    rpl.set_rcode(int(code))
+    rep.send(rpl.to_wire(max_size=rep.MAXSIZE, prefer_truncation=True))
+    self.server.report(response)
 
-  def addanswers(self) -> None:
-    """
-    Add the staged records to the reply. When the reply buffer has reached
-    the max size, set the truncate flag (tc), and stop adding answers.
-    """
-    rep = self.response
-    maxlen = self.rep.MAXSIZE - len(rep.q.qname)
-    reply = self.reply
-    rrset = [RR.fromZone(rstr)[0] for rstr in rep.rrset]
-    arset = [RR.fromZone(rstr)[0] for rstr in rep.arset]
-    auset = [RR.fromZone(rstr)[0] for rstr in rep.auset]
-    rsetfuncs = (
-      # The answer rrset
-      (rrset, reply.add_answer),
-      # The additional records section
-      (arset, reply.add_ar),
-      # The authority section
-      (auset, reply.add_auth))
-    buf = self.rbuf
-    for rset, add in rsetfuncs:
-      for rr in rset:
-        rr.pack(buf)
-        if len(buf.data) > maxlen:
-          logger.debug(f'Truncating size={len(buf.data)}')
-          reply.header.tc = True
-          return
-        add(rr)
+  @classmethod
+  def addanswers(cls, rpl: Message, response: Response) -> None:
+    rpl.answer.extend(map(cls.strtorrset, response.rrset))
+    rpl.additional.extend(map(cls.strtorrset, response.arset))
+    rpl.authority.extend(map(cls.strtorrset, response.auset))
+
+  @staticmethod
+  def strtorrset(text: str):
+    raw = text.split(maxsplit=4)
+    raw[1] = int(raw[1])
+    return dns.rrset.from_text(*raw)

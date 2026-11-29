@@ -52,10 +52,10 @@ def dnspython_backend(where: str, port: int|str = 53) -> ResolveFunc:
         rrset = []
         arset = []
         auset = []
-        extra = {}
+        extra = {'id': q.id}
         try:
             rep = backend_flagged(q.flags & 0x100).resolve(
-                **q.model_dump(exclude={'flags'}),
+                **q.model_dump(exclude={'flags', 'id'}),
                 raise_on_no_answer=False,
                 lifetime=lifetime,
                 tcp=tcp,
@@ -68,19 +68,16 @@ def dnspython_backend(where: str, port: int|str = 53) -> ResolveFunc:
             code = Rcode.NXDOMAIN
             msg: Message
             for msg in nx.responses().values():
-                if msg.id:
-                    extra.update(id=msg.id)
                 arset.extend(rstrs(msg.additional))
                 auset.extend(rstrs(msg.authority))
         except dns.resolver.NoNameservers as no:
             code = Rcode.SERVFAIL
-            qm: QueryMessage = no.kwargs['request']
-            extra.update(id=qm.id, ername=ErName.NoNameservers)
+            extra.update(ername=ErName.NoNameservers)
         except dns.resolver.LifetimeTimeout:
             code = Rcode.SERVFAIL
             extra.update(ername=ErName.Timeout)
         else:
-            extra.update(id=rep.response.id, flags=rep.response.flags)
+            extra.update(flags=rep.response.flags)
             code = Rcode(rep.response.rcode().name)
             rrset.extend(map(str, rep.chaining_result.cnames))
             rrset.extend(rstrs(rep.rrset))
@@ -109,7 +106,7 @@ def mock_backend(**opts) -> ResolveFunc:
         d = random.uniform(0, mock.v)
         rtime = mock.r * (1 + d)
         rrset = []
-        extra = {}
+        extra = {'id': q.id}
         if rtime >= lifetime:
             code = Rcode.SERVFAIL
             rtime = lifetime
@@ -154,13 +151,14 @@ def file_backend(file: str) -> ResolveFunc:
         data = yaml.safe_load(fp)
     logger = logging.getLogger(__name__)
     def resolve(q: Question, lifetime: NonNegativeFloat, tcp: bool, source: IPvAnyAddress|None) -> ResolveFuncRet:
+        extra = {'id': q.id}
         try:
-            return data[f'{q.qname.lower()} {q.rdclass} {q.rdtype}']
+            return extra|data[f'{q.qname.lower()} {q.rdclass} {q.rdtype}']
         except KeyError:
-            return {}
+            return extra
         except:
             logger.exception(f'{q=}')
-            return dict(code=Rcode.SERVFAIL)
+            return extra|dict(code=Rcode.SERVFAIL)
     return resolve
 
 def refuse(q: Question, lifetime: NonNegativeFloat, tcp: bool, source: IPvAnyAddress|None) -> ResolveFuncRet:

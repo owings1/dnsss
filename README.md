@@ -164,7 +164,7 @@ options:
 
 ## License
 
-Copyright (C) 2025 Doug Owings. All rights reserved.
+Copyright (C) 2025-2026 Doug Owings. All rights reserved.
 
 [Apache 2.0 License][license]
 
