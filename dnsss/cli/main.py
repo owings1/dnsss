@@ -6,7 +6,7 @@ from .server import ServerCommand
 
 
 class MainCommand(ContainerCommand):
-    prog = 'dnsss'
-    commands = dict(
-        client=ClientCommand,
-        server=ServerCommand)
+  prog = 'dnsss'
+  commands = dict(
+    client=ClientCommand,
+    server=ServerCommand)

@@ -56,7 +56,7 @@ type Server = str
 type Rset = list[str]
 type Domain = Annotated[
   str,
-  AfterValidator(lambda x: x.strip('.').lower())]
+  AfterValidator(lambda x: x.strip('.').lower() + '.')]
 type Port = Annotated[PositiveInt, Field(lt=0x10000)]
 type Proto = Literal['TCP', 'UDP']
 type ServersTag = Annotated[
@@ -151,7 +151,7 @@ class Question(DataModel):
   "DNS question info"
   id: NonNegativeInt = Field(lt=0x10000, default_factory=lambda: random.randrange(0x10000))
   "Query ID"
-  qname: str
+  qname: Domain
   "The question name (domain)"
   rdtype: RdType = RdType.A
   "The record type requested"
@@ -162,9 +162,9 @@ class Question(DataModel):
 
   @model_validator(mode='after')
   def autoreverse(self) -> Self:
-    if self.rdtype is RdType.PTR and 'arpa' not in self.qname.lower():
+    if self.rdtype is RdType.PTR and 'arpa' not in self.qname:
       try:
-        ip = ipaddress.ip_address(self.qname)
+        ip = ipaddress.ip_address(self.qname.rstrip('.'))
       except ValueError:
         pass
       else:
@@ -214,7 +214,7 @@ class Response(DataModel):
     return nxt(value)
 
 class BackendResponse(DataModel):
-  id: NonNegativeInt = Field(lt=0x10000, default_factory=lambda: random.randrange(0x10000))
+  id: NonNegativeInt = Field(lt=0x10000)
   "Query ID"
   code: Rcode = Rcode.NOERROR
   "The response code (NOERROR, NXDOMAIN, SERVFAIL, etc.)"
@@ -315,6 +315,7 @@ class DomainRule(DataModel):
 
   def matches(self, qname: str) -> bool:
     "Whether the rule matches question (domain) name"
+    qname = qname.lower().rstrip('.') + '.'
     return bool(
       self.inclpat.match(qname) and
       not self.exclpat.match(qname))
@@ -336,7 +337,7 @@ class DomainRule(DataModel):
     if not domains:
       return re.compile(r'.^')
     ors = '|'.join(map(re.escape, domains))
-    return re.compile(ors.join((r'^(.+\.)?(', r')\.?$')), re.I)
+    return re.compile(ors.join((r'^(.+\.)?(', r')$')), re.I)
 
 class Anomaly(DataModel):
   'Anomaly parameters'

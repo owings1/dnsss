@@ -123,7 +123,7 @@ class Resolver(DataModel):
   'Resolver base class'
   config: Config = Field(default_factory=Config, frozen=True)
   state: State = Field(default_factory=State, frozen=True)
-  delayers: list[Delayer] = Field(default_factory=list)
+  delayers: list[Delayer]|None = None
   'For injecting latency simulations at runtime'
 
   def select(self, q: Question) -> tuple[list[Server], ServersTag]:
@@ -160,12 +160,12 @@ class Resolver(DataModel):
         raise ValueError(f'No servers {q=}')
       for server in servers:
         # Apply any delay anomalies
-        for delayer in self.delayers:
-          if re.match(delayer.pattern, server):
-            delay = delayer.delay
-            break
-        else:
-          delay = 0.0
+        delay = 0.0
+        if (delayers := self.delayers) is not None:
+          for delayer in delayers:
+            if re.match(delayer.pattern, server):
+              delay = delayer.delay
+              break
         # Compute the timeout to send to the backend
         lifetime = max(
           self.config.timeout_min,

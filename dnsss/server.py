@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import ClassVar
+from typing import ClassVar, Final
 lazy import json
 lazy from collections import deque
 lazy from threading import Semaphore
@@ -19,8 +19,8 @@ lazy from .srvlib import (LISTENER_CLASSES, W_NONE, WireListener, WireProto,
 
 __all__ = ['DualServer']
 
-logger = logging.getLogger(f'dnsss.server')
-replog = logging.getLogger(f'dnsss.server.response')
+logger: Final = logging.getLogger(f'dnsss.server')
+replog: Final = logging.getLogger(f'dnsss.server.response')
 
 class DualServer:
 
@@ -56,10 +56,9 @@ class DualServer:
           ip=self.address,
           port=self.port,
           acl=['::/0' if self.address.version == 6 else '0.0.0.0/0']),
-        dispatcher=Dispatcher(server=self, proto=proto),
+        dispatcher=Dispatcher(server=self, proto=str(proto)),
         queue=self.pool,
-        connpool=Semaphore(0x100) if proto == 'TCP' else None,
-      )
+        connpool=Semaphore(0x100) if proto == 'TCP' else None)
       self.listeners.append(listener)
     self.pool.start()
     for listener in self.listeners:
@@ -72,18 +71,6 @@ class DualServer:
     for listener in self.listeners:
       listener.stop()
     self.pool.stop()
-
-  def report(self, response: Response) -> None:
-    data = dict(response=response.report())
-    extra = data|dict(ername='')|data['response']|response.q.report()|dict(
-      id=response.id,
-      tag=response.tag,
-      rrjson=json.dumps(response.rrset),
-      arjson=json.dumps(response.arset),
-      aujson=json.dumps(response.auset))
-    replog.info('%(code)s', dict(code=response.code), extra=extra)
-    data |= self.resolver.report(table=self.table)
-    self.reports.append(dict(data))
 
 class Dispatcher:
   REQFLAGS: ClassVar = W_NONE
@@ -100,17 +87,17 @@ class Dispatcher:
     except Exception:
       logger.debug(f'Malformed payload', exc_info=True)
       return
-    rpl = dns.message.make_response(msg)
+    reply = dns.message.make_response(msg)
     try:
       rrset = msg.question[0]
     except IndexError:
-      rpl.set_rcode(dns.rcode.Rcode.FORMERR)
-      rep.send(rpl.to_wire())
+      reply.set_rcode(dns.rcode.Rcode.FORMERR)
+      rep.send(reply.to_wire())
       return
     qname = rrset.name.to_text().lower()
     response = None
     if msg.edns >= 0 and settings.EDNS_BUFSIZE:
-      rpl.use_edns(edns=0, payload=settings.EDNS_BUFSIZE)
+      reply.use_edns(edns=0, payload=settings.EDNS_BUFSIZE)
     try:
       q = Question(
         id=msg.id,
@@ -119,34 +106,42 @@ class Dispatcher:
         rdclass=rrset.rdclass.name,
         flags=msg.flags)
       response = self.server.resolver.query(q)
-      logger.info(f'{q.id=} {response.id=}')
       response.proto = self.proto
       response.peer = req.addr[0]
-      response.id = msg.id
       code = response.code
-      rpl.flags |= response.flags
+      reply.flags |= response.flags
       if code is code.NOERROR:
         if q.rdtype is RdType.SVCB:
           code = code.NOTIMP
         else:
-          self.addanswers(rpl, response)
+          addanswers(reply, response)
       elif code is code.NXDOMAIN:
-        self.addanswers(rpl, response)
+        addanswers(reply, response)
     except:
       logger.exception(f'{response=}')
       code = Rcode.SERVFAIL
-    rpl.set_rcode(int(code))
-    rep.send(rpl.to_wire(max_size=rep.MAXSIZE, prefer_truncation=True))
-    self.server.report(response)
+    reply.set_rcode(int(code))
+    rep.send(reply.to_wire(max_size=rep.MAXSIZE, prefer_truncation=True))
+    self.report(response)
 
-  @classmethod
-  def addanswers(cls, rpl: Message, response: Response) -> None:
-    rpl.answer.extend(map(cls.strtorrset, response.rrset))
-    rpl.additional.extend(map(cls.strtorrset, response.arset))
-    rpl.authority.extend(map(cls.strtorrset, response.auset))
+  def report(self, response: Response) -> None:
+    data = dict(response=response.report())
+    extra = data|dict(ername='')|data['response']|response.q.report()|dict(
+      id=response.id,
+      tag=response.tag,
+      rrjson=json.dumps(response.rrset),
+      arjson=json.dumps(response.arset),
+      aujson=json.dumps(response.auset))
+    replog.info('%(code)s', dict(code=response.code), extra=extra)
+    data |= self.server.resolver.report(table=self.server.table)
+    self.server.reports.append(dict(data))
 
-  @staticmethod
-  def strtorrset(text: str):
-    raw = text.split(maxsplit=4)
-    raw[1] = int(raw[1])
-    return dns.rrset.from_text(*raw)
+def addanswers(reply: Message, response: Response) -> None:
+  reply.answer.extend(map(strtorrset, response.rrset))
+  reply.additional.extend(map(strtorrset, response.arset))
+  reply.authority.extend(map(strtorrset, response.auset))
+
+def strtorrset(text: str):
+  raw = text.split(maxsplit=4)
+  raw[1] = int(raw[1])
+  return dns.rrset.from_text(*raw)
