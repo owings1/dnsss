@@ -4,7 +4,6 @@ import logging
 from typing import ClassVar, Final
 lazy import json
 lazy from collections import deque
-lazy from threading import Semaphore
 
 lazy import dns.message
 lazy import dns.rcode
@@ -15,7 +14,8 @@ from . import settings
 from .models import *
 lazy from .algs import ResolverType
 lazy from .srvlib import (LISTENER_CLASSES, W_NONE, WireListener, WireProto,
-                          WireRequest, WireResponse, WorkerPool)
+                          WireRequest, WireResponse, WorkerPool,
+                          create_connpool)
 
 __all__ = ['DualServer']
 
@@ -58,7 +58,7 @@ class DualServer:
           acl=['::/0' if self.address.version == 6 else '0.0.0.0/0']),
         dispatcher=Dispatcher(server=self, proto=str(proto)),
         queue=self.pool,
-        connpool=Semaphore(0x100) if proto == 'TCP' else None)
+        connpool=create_connpool(0x100) if proto == 'TCP' else None)
       self.listeners.append(listener)
     self.pool.start()
     for listener in self.listeners:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import enum
 import logging
-import os
 import socket
 from ipaddress import IPv4Network, ip_address, ip_network
 from socket import AddressFamily, SocketKind
@@ -11,9 +10,10 @@ from typing import (TYPE_CHECKING, Any, ClassVar, Final, Generator, Iterable,
 lazy import queue
 lazy import struct
 lazy import time
-lazy from threading import Event, Lock, Thread
+lazy from pathlib import Path
+lazy from threading import Event, Lock, Semaphore, Thread
 
-from pydantic import (AliasChoices, BaseModel, Field, IPvAnyAddress,
+from pydantic import (AliasChoices, BaseModel, Field, IPvAnyAddress, field_validator,
                       IPvAnyNetwork)
 
 from . import settings
@@ -23,7 +23,6 @@ from .types import *
 lazy from .worker import TaskResult
 
 if TYPE_CHECKING:
-  from threading import Semaphore
   from .worker import Queueish
 
 __all__ = (
@@ -335,14 +334,14 @@ class WireListener(InflightMixin, DefaultSupervisorDelegateMixin):
     self.sock = socket.socket(self.bind.af, self.SK)
     if self.bind.is_uds:
       path = self.bind.bind
-      if os.path.exists(path):
+      if path.exists():
         try:
-          os.unlink(path)
+          path.unlink()
         except OSError:
           pass
-      self.sock.bind(path)
+      self.sock.bind(str(path))
       try:
-        os.chmod(path, 0o660)
+        path.chmod(0o660)
       except OSError:
         pass
     else:
@@ -375,9 +374,9 @@ class WireListener(InflightMixin, DefaultSupervisorDelegateMixin):
       self.sock.shutdown(socket.SHUT_RD)
     except OSError:
       pass
-    if self.bind.is_uds and os.path.exists(self.bind.bind):
+    if self.bind.is_uds and self.bind.bind.exists():
       try:
-        os.unlink(self.bind.bind)
+        self.bind.bind.unlink()
       except OSError:
         pass
 
@@ -831,7 +830,7 @@ class WireBroadcaster(InflightMixin, DefaultSupervisorDelegateMixin):
   ) -> None:
     self.queue = queue
     self.af = af
-    self.name = name or f'Broadcaster-{id(self)}'
+    self.name = name or f'Broadcaster-{hex(id(self))[:8]}'
     self.gracecheck_timeout = gracecheck_timeout
     self.sock: Socket|None = None
     self.inflight: Inflight|None = None
@@ -964,18 +963,18 @@ BROADCAST_CLASSES[UDP] = UDPBroadcast
 class WireBind(BaseModel, use_attribute_docstrings=True):
   ip: IPvAnyAddress = Field('127.0.0.1', validate_default=True)
   "The IP address to bind to"
-  bind: str|WirePort = Field(validation_alias=AliasChoices('bind', 'port'))
+  bind: WirePort|Path = Field(validation_alias=AliasChoices('bind', 'port'))
   "The port to listen on, or UDS path. A value of 0 will pick a random port"
   acl: list[IPvAnyNetwork] = Field(default_factory=list)
   "A list of IP/CIDRs to allow connections from. Default is to deny all"
 
   @property
-  def port(self) -> str|WirePort:
+  def port(self) -> Path|WirePort:
     return self.bind
 
   @property
   def af(self) -> AddressFamily:
-    if isinstance(self.bind, str):
+    if isinstance(self.bind, Path):
       return AddressFamily.AF_UNIX
     if self.ip.version == 6:
       return AddressFamily.AF_INET6
@@ -983,7 +982,14 @@ class WireBind(BaseModel, use_attribute_docstrings=True):
 
   @property
   def is_uds(self) -> bool:
-    return self.af == socket.AF_UNIX
+    return self.af is AddressFamily.AF_UNIX
+
+  @field_validator('bind', mode='after')
+  @classmethod
+  def _check_abspath[T: (WirePort, Path)](cls, value: T) -> T:
+    if isinstance(value, Path) and not value.is_absolute():
+      raise ValueError(f'Must be a port integer or absolute path')
+    return value
 
 def _iterchunks(data: ReadableBuffer, chunksize: int) -> Generator[bytes]:
   if chunksize >= (length := len(data)) > 0:
@@ -991,6 +997,11 @@ def _iterchunks(data: ReadableBuffer, chunksize: int) -> Generator[bytes]:
     return
   for start in range(0, length, chunksize):
     yield data[start:start+chunksize]
+
+def create_connpool(size: int|None = None) -> Semaphore:
+  if size is None:
+    size = settings.TCP_MAXCONN
+  return Semaphore(max(1, min(size, settings.TCP_MAXCONN)))
 
 from .errors import log_ecode_exc as _log_ecode_exc
 from .errors import log_ecode_msg as _log_ecode_msg

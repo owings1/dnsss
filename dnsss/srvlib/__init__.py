@@ -18,6 +18,7 @@ lazy from .types import BcastMsg as BcastMsg
 lazy from .types import WireAddr as WireAddr
 lazy from .wire import BROADCASTER_CLASSES as BROADCASTER_CLASSES
 lazy from .wire import LISTENER_CLASSES as LISTENER_CLASSES
+lazy from .wire import create_connpool as create_connpool
 lazy from .wire import TCPRequest as TCPRequest
 lazy from .wire import TCPResponse as TCPResponse
 lazy from .wire import UDPBroadcaster as UDPBroadcaster
