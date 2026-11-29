@@ -1,4 +1,4 @@
-FROM docker.io/python:3.14-alpine
+FROM docker.io/python:3.15-alpine
 WORKDIR /app
 RUN apk --no-cache -q add bash jq yq
 COPY ./requirements.txt ./
