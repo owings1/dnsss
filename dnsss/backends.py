@@ -66,6 +66,7 @@ def dnspython_backend(where: str, port: int|str = 53) -> ResolveFunc:
         lifetime=lifetime,
         tcp=tcp,
         source=source and str(source))
+      extra['id'] = rep.response.id
     except dns.resolver.NoMetaqueries:
       code = Rcode.REFUSED
     except dns.resolver.YXDOMAIN:

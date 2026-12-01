@@ -8,15 +8,14 @@ lazy import operator
 lazy import random
 lazy import re
 lazy import time
-lazy from functools import cached_property
 
 import pydantic
 from pydantic import (AfterValidator, BeforeValidator, ConfigDict, Field,
-                      FieldSerializationInfo, IPvAnyAddress, NegativeInt,
-                      NonNegativeFloat, NonNegativeInt, PlainSerializer,
-                      PositiveFloat, PositiveInt, SerializationInfo,
+                      FieldSerializationInfo, IPvAnyAddress, NonNegativeFloat,
+                      NonNegativeInt, PlainSerializer, PositiveFloat,
+                      PositiveInt, SerializationInfo,
                       SerializerFunctionWrapHandler, field_serializer,
-                      model_serializer, model_validator)
+                      field_validator, model_serializer, model_validator)
 lazy import dns.rcode
 
 __all__ = [
@@ -28,9 +27,11 @@ __all__ = [
   'ConfigDict',
   'DataModel',
   'Delayer',
+  'Domain',
   'DomainRule',
   'ErName',
   'Field',
+  'field_validator',
   'IPvAnyAddress',
   'MockServer',
   'NonNegativeFloat',
@@ -305,39 +306,12 @@ class DomainRule(DataModel):
   """
   domain: Domain = Field(min_length=1, frozen=True)
   "The base domain"
-  exclude: tuple[Domain, ...] = Field(default=(), frozen=True)
+  exclude: frozenset[Domain] = Field(default_factory=frozenset, frozen=True)
   "Subdomains to exclude"
   servers: tuple[Server, ...] = Field(min_length=1, frozen=True)
   "Non-empty list of servers"
   tag: ServersTag|None = None
   "Optional tag name of the servers group for logging"
-  model_config = ConfigDict(ordering_attribute='order')
-
-  def matches(self, qname: str) -> bool:
-    "Whether the rule matches question (domain) name"
-    qname = qname.lower().rstrip('.') + '.'
-    return bool(
-      self.inclpat.match(qname) and
-      not self.exclpat.match(qname))
-
-  @property
-  def order(self) -> NegativeInt:
-    return -len(self.domain)
-
-  @cached_property
-  def inclpat(self) -> re.Pattern:
-    return self.buildpat(self.domain)
-
-  @cached_property
-  def exclpat(self) -> re.Pattern:
-    return self.buildpat(*self.exclude)
-
-  @classmethod
-  def buildpat(cls, *domains: Domain) -> re.Pattern:
-    if not domains:
-      return re.compile(r'.^')
-    ors = '|'.join(map(re.escape, domains))
-    return re.compile(ors.join((r'^(.+\.)?(', r')$')), re.I)
 
 class Anomaly(DataModel):
   'Anomaly parameters'

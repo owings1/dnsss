@@ -106,6 +106,7 @@ class Dispatcher:
         rdclass=rrset.rdclass.name,
         flags=msg.flags)
       response = self.server.resolver.query(q)
+      response.id = q.id
       response.proto = self.proto
       response.peer = req.addr[0]
       code = response.code
@@ -122,7 +123,8 @@ class Dispatcher:
       code = Rcode.SERVFAIL
     reply.set_rcode(int(code))
     rep.send(reply.to_wire(max_size=rep.MAXSIZE, prefer_truncation=True))
-    self.report(response)
+    if response is not None:
+      self.report(response)
 
   def report(self, response: Response) -> None:
     data = dict(response=response.report())

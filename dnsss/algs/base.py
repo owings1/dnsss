@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any, Iterable, Mapping
+from typing import Annotated, Any, Iterable
 lazy import functools
 lazy import random
 lazy import re
@@ -8,7 +8,6 @@ lazy import time
 lazy from collections import defaultdict
 lazy from itertools import chain, islice
 lazy from threading import RLock
-lazy from types import MappingProxyType as MapProxy
 
 lazy import dns.resolver
 
@@ -17,6 +16,8 @@ from ..models import *
 from ..utils import *
 
 __all__ = ()
+
+DEFAULT_TAG = 'DFLT'
 
 class Params(DataModel):
   'Algorithm-specific parameters'
@@ -29,10 +30,8 @@ class Config(DataModel):
     validate_default=True,
     default_factory=lambda: default_nameservers())
   'Default server addresses'
-  rules: Annotated[
-    tuple[DomainRule, ...],
-    AfterValidator(lambda x: tuple(sorted(x)))] = Field(
-    default=(),
+  rules: frozendict[Domain, DomainRule] = Field(
+    default_factory=frozendict,
     frozen=True)
   'Domain forwarding rules'
   timeout_max: PositiveFloat = 5.0
@@ -47,6 +46,18 @@ class Config(DataModel):
   'Source address'
   params: Params = Field(default_factory=Params, frozen=True)
   'Reference to the algorithm params'
+
+  @field_validator('rules', mode='wrap')
+  @classmethod
+  def _fill_domain_names(cls, value: Any|dict, wrapper):
+    if isinstance(value, list):
+      value = {
+        v.get('domain'): v for v in value if isinstance(v, dict)}
+    elif isinstance(value, dict):
+      value = {
+        domain: ({**v, 'domain': domain} if isinstance(v, dict) else v)
+        for domain, v in value.items()}
+    return wrapper(value)
 
 class State(RunningMean):
   SM: Annotated[
@@ -130,13 +141,16 @@ class Resolver(DataModel):
     """
     Returns all applicable servers for a question based on forwarding rules
     """
-    for base in self.config.rules:
-      if base.matches(q.qname):
+    for domain in qnamematches(q.qname, self.config.rules):
+      base = self.config.rules[domain]
+      try:
+        next(qnamematches(q.qname, base.exclude))
+      except StopIteration:
         tag = base.tag
         break
     else:
       base = self.config
-      tag = 'DFLT'
+      tag = DEFAULT_TAG
     return list(base.servers), tag
 
   def lifetime(self, server: Server, q: Question) -> PositiveFloat:
@@ -177,7 +191,6 @@ class Resolver(DataModel):
         t = time.monotonic() - delay
         rep = BackendResponse.model_validate(
           backend(q, lifetime, self.config.tcp, self.config.source))
-        rep.id = q.id
         rep.rtime += time.monotonic() - t
         # Report the response time & result
         self.state.observe(server, rep.rtime, rep.code, servers)
@@ -236,17 +249,17 @@ class Resolver(DataModel):
     return dict(state=state)
 
   @functools.cached_property
-  def servergroups(self) -> Mapping[Server, tuple[str, ...]]:
+  def servergroups(self) -> frozendict[Server, tuple[str, ...]]:
     'Mapping of server to group names, for reporting & logging'
-    builder = {frozenset(self.config.servers): 'DFLT'}
-    for rule in self.config.rules:
+    builder = {frozenset(self.config.servers): DEFAULT_TAG}
+    for rule in self.config.rules.values():
       key = frozenset(rule.servers)
       rule.tag = builder.setdefault(key, rule.tag or f'GRP{len(builder)}')
     groups = defaultdict(list)
     for key, tag in builder.items():
       for server in sorted(key):
         groups[server].append(tag)
-    return MapProxy({
+    return frozendict({
       server: tuple(groups[server]) for server in sorted(groups)})
 
   def model_post_init(self, context: Any, /) -> None:
@@ -254,7 +267,7 @@ class Resolver(DataModel):
     self.state.params = self.config.params
     for server in self.config.servers:
       self.state.add(server)
-    for rule in self.config.rules:
+    for rule in self.config.rules.values():
       for server in rule.servers:
         self.state.add(server)
     # Preload cached property

@@ -3,7 +3,8 @@ from __future__ import annotations
 import functools
 import logging
 from logging.handlers import RotatingFileHandler, WatchedFileHandler
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Self, TypeVar
+from typing import (TYPE_CHECKING, Any, Callable, Collection, Generator,
+                    Mapping, Self, TypeVar)
 
 import tabulate
 import yaml
@@ -18,6 +19,7 @@ __all__ = [
   'dvsorted',
   'LiteralStr',
   'tablestr',
+  'qnamematches',
   'WatchedRotatingFileHandler']
 
 K = TypeVar('K')
@@ -55,6 +57,16 @@ def tablestr(*args, **kw) -> LiteralStr:
   "Block literal table string for YAML"
   kw.setdefault('floatfmt', settings.YAML_FLOAT_FMT)
   return LiteralStr(tabulate.tabulate(*args, **kw))
+
+def qnamematches(qname: str, domains: Collection[str]) -> Generator[str]:
+  if qname in domains:
+    yield qname
+  idx = qname.find('.')
+  while idx != -1:
+    candidate = qname[idx + 1:]
+    if candidate in domains:
+      yield candidate
+    idx = qname.find('.', idx + 1)
 
 class WatchedRotatingFileHandler(RotatingFileHandler, WatchedFileHandler):
   "Rotating file handler with re-open functionality"

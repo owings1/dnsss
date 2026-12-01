@@ -69,11 +69,11 @@ If not provided, the system resolvers are used.
 
 ### `rules`
 
-A list of domain rule configs. Example:
+A mapping of domain rule configs. Example:
 
 ```yaml
 rules:
-  - domain: domain.internal
+  domain.internal:
     servers:
       - 10.0.0.1
       - 10.0.0.2
