@@ -62,6 +62,66 @@ class ECode(enum.IntEnum):
   E_NO_STREAM_UNLIMITED = 0x15
   E_STREAM_CONSUMED     = 0x16
 
+  def loglevel(self, flag: EFlag, default: int = logging.WARNING) -> int:
+    if base := ECODE_LOGLEVELS[self]:
+      for key, level in base:
+        if key in flag:
+          return level
+    return default
+
+  def format_message(self, eflag: EFlag, exc: Exception, **fmtkw) -> str:
+    "Find and format the error message for a code with the kwargs"
+    fmtkw = self.exc_fmtkw(exc=exc, **fmtkw)
+    base = ECODE_MESSAGES[eflag]
+    try:
+      msg = base[self]
+    except KeyError:
+      msg = base[E_UNKNOWN]
+    return msg.format(**fmtkw)
+
+  def logexc(self, logger: logging.Logger, eflag: EFlag, exc: Exception, **fmtkw) -> None:
+    "If code has an operative log level, then format and log message"
+    if level := self.loglevel(eflag):
+      msg = self.format_message(eflag, exc, **fmtkw)
+      logger.log(level, msg, exc_info=self is E_UNKNOWN)
+
+  def logmsg(self, logger: logging.Logger, eflag: EFlag, msg: str) -> None:
+    "If code has an operative log level, then log the raw message"
+    if level := self.loglevel(eflag):
+      logger.log(level, msg, exc_info=self is E_UNKNOWN)
+
+  @classmethod
+  def forerrno(cls, flag: EFlag, errno: int|None) -> ECode|None:
+    if errno is None:
+      return None
+    try:
+      base = ERRNO_ECODES[errno]
+    except IndexError:
+      return
+    if base:
+      for key, code in base:
+        if key in flag:
+          return code
+
+  @classmethod
+  def exc_fmtkw(
+    cls,
+    exc: Exception,
+    *,
+    addr: WireAddr|None = None,
+    include_port: bool = False,
+    datasize: int|None = None,
+    maxsize: int|None = None,
+    **fmtkw,
+  ):
+    "Get the clean kwargs for formatting an error message"
+    return fmtkw | dict(
+      exc=exc,
+      settings=settings,
+      addr_str=format_addr_str(addr, include_port=include_port),
+      datasize=datasize or 0,
+      maxsize=maxsize or 0)
+
 E_BLOCKED: Final = ECode.E_BLOCKED
 E_BROKEN_PIPE: Final = ECode.E_BROKEN_PIPE
 E_BUFFER_FULL: Final = ECode.E_BUFFER_FULL
@@ -92,6 +152,14 @@ class EFlag(enum.IntFlag):
   REQ = 8
   REP = 16
   BRD = 32
+
+  def ecode(self, exc: Exception) -> ECode:
+    if (code := EXCTYPE_ECODES.get(type(exc))) is not None:
+      return code
+    if isinstance(exc, OSError):
+      if (code := ECode.forerrno(self, exc.errno)) is not None:
+        return code
+    return E_UNKNOWN
 
 ANY: Final = EFlag.ANY
 UDP: Final = EFlag.UDP
@@ -197,28 +265,6 @@ for _k, _v in {
   ERRNO_ECODES[_k] = tuple(_v.items())
 del(_k, _v)
 
-def errno_to_ecode(flag: EFlag, errno: int|None) -> ECode|None:
-  if errno is None:
-    return None
-  try:
-    base = ERRNO_ECODES[errno]
-  except IndexError:
-    return
-  if base:
-    for key, code in base:
-      if key in flag:
-        return code
-
-def get_ecode(flag: EFlag, exc: Exception) -> ECode:
-  if (code := EXCTYPE_ECODES.get(type(exc))) is not None:
-    return code
-  if isinstance(exc, OSError):
-    if (code := errno_to_ecode(flag, exc.errno)) is not None:
-      return code
-  return E_UNKNOWN
-
-__all__ += ['get_ecode']
-
 ECODE_LOGLEVELS: list[None|tuple[tuple[EFlag, int], ...]] = [None] * (max(ECode) + 1)
 
 for _k, _v in {
@@ -245,13 +291,6 @@ for _k, _v in {
   ECODE_LOGLEVELS[_k] = tuple(_v.items())
 
 del(_k, _v)
-
-def ecode_loglevel(flag: EFlag, code: ECode, default: int = logging.WARNING) -> int:
-  if base := ECODE_LOGLEVELS[code]:
-    for key, level in base:
-      if key in flag:
-        return level
-  return default
 
 ECODE_MESSAGES = {
   UDP|LIS: {
@@ -316,61 +355,7 @@ ECODE_MESSAGES = {
   },
 }
 
-def log_ecode_exc(
-  logger: logging.Logger,
-  eflag: EFlag,
-  code: ECode,
-  exc: Exception,
-  **fmtkw,
-) -> None:
-  "If code has an operative log level, then format and log message"
-  if level := ecode_loglevel(eflag, code):
-    msg = format_ecode_message(eflag, code, exc, **fmtkw)
-    logger.log(level, msg, exc_info=code is E_UNKNOWN)
-
-def log_ecode_msg(
-  logger: logging.Logger,
-  eflag: EFlag,
-  code: ECode,
-  msg: str,
-) -> None:
-  "If code has an operative log level, then log the raw message"
-  if level := ecode_loglevel(eflag, code):
-    logger.log(level, msg, exc_info=code is E_UNKNOWN)
-
-def format_ecode_message(
-  eflag: EFlag,
-  code: ECode,
-  exc: Exception,
-  **fmtkw,
-) -> str:
-  "Find and format the error message for a code with the kwargs"
-  fmtkw = exc_message_fmtkw(exc=exc, **fmtkw)
-  base = ECODE_MESSAGES[eflag]
-  try:
-    msg = base[code]
-  except KeyError:
-    msg = base[E_UNKNOWN]
-  return msg.format(**fmtkw)
-
-def exc_message_fmtkw(
-  exc: Exception,
-  *,
-  addr: WireAddr|None = None,
-  include_port: bool = False,
-  datasize: int|None = None,
-  maxsize: int|None = None,
-  **fmtkw,
-):
-  "Get the clean kwargs for formatting an error message"
-  return fmtkw | dict(
-    exc=exc,
-    settings=settings,
-    addr_str=format_addr_str(addr, include_port=include_port),
-    datasize=datasize or 0,
-    maxsize=maxsize or 0)
-
-def format_addr_str(addr: WireAddr | None, *, include_port: bool = False) -> str:
+def format_addr_str(addr: WireAddr|None, *, include_port: bool = False) -> str:
   if not addr:
     return 'unknown'
   try:
@@ -380,13 +365,7 @@ def format_addr_str(addr: WireAddr | None, *, include_port: bool = False) -> str
   except (IndexError, TypeError, KeyError):
     return 'unknown'
 
-__all__ += [
-  'ecode_loglevel',
-  # 'log_ecode_exc',
-  # 'log_ecode_msg',
-  'format_ecode_message',
-  'format_addr_str',
-]
+__all__ += ['format_addr_str']
 
 class observers:
   @classmethod

@@ -315,7 +315,7 @@ class WireListener(InflightMixin, DefaultSupervisorDelegateMixin):
       created_at=time.monotonic())
 
   def _get_ecode(self, exc: Exception) -> ECode:
-    return get_ecode(self.EFLAG, exc)
+    return self.EFLAG.ecode(exc)
 
   def _loop(self) -> None:
     raise NotImplementedError
@@ -446,7 +446,7 @@ class UDPListener(WireListener):
 
   def _handle_exc(self, exc: Exception, **fmtkw) -> None:
     observe_ecode(code := self._get_ecode(exc))
-    log_ecode_exc(self.EFLAG, code, exc, **fmtkw)
+    code.logexc(logger, self.EFLAG, exc, **fmtkw)
     if code is E_BUFFER_FULL:
       time.sleep(settings.UDP_NOBUFS_COOLOFF)
 
@@ -505,7 +505,7 @@ class TCPListener(WireListener):
       # A timeout error is normal behavior sonce we set a short timeout
       # on the core socket to make accept() non-blocking.
       observe_ecode(code)
-    log_ecode_exc(self.EFLAG, code, exc)
+    code.logexc(logger, self.EFLAG, exc)
     if code is E_NO_FILES:
       time.sleep(settings.TCP_NOFILES_COOLOFF)
 
@@ -537,9 +537,9 @@ class RequestHandleExcMixin:
 
   def _handle_exc(self, exc: Exception, **fmtkw) -> None:
     "Generic exc handler for TCP/UDP requests"
-    observe_ecode(code := get_ecode(eflag := self.EFLAG, exc))
-    msg = format_ecode_message(eflag, code, exc, addr=self.addr, **fmtkw)
-    log_ecode_msg(eflag, code, msg)
+    observe_ecode(code := (eflag := self.EFLAG).ecode(exc))
+    msg = code.format_message(eflag, exc, addr=self.addr, **fmtkw)
+    code.logmsg(logger, eflag, msg)
     # Reading request data occurs within a transaction, by downstream
     # dispatching code, so it should raise for the caller to handle.
     if isinstance(exc, (OSError, ValueError, ClientConnectionError)):
@@ -737,8 +737,8 @@ class UDPResponse:
         break
 
   def _handle_exc(self, exc: Exception, **fmtkw) -> None:
-    observe_ecode(code := get_ecode(eflag := self.EFLAG, exc))
-    log_ecode_exc(eflag, code, exc, addr=self.addr, **fmtkw)
+    observe_ecode(code := (eflag := self.EFLAG).ecode(exc))
+    code.logexc(logger, eflag, exc, addr=self.addr, **fmtkw)
 
   def close(self) -> None:
     self.flags |= W_CLOSED
@@ -785,8 +785,8 @@ class TCPResponse:
         break
 
   def _handle_exc(self, exc: Exception, **fmtkw) -> None:
-    observe_ecode(code := get_ecode(eflag := self.EFLAG, exc))
-    log_ecode_exc(eflag, code, exc, addr=self.addr, include_port=True, **fmtkw)
+    observe_ecode(code := (eflag := self.EFLAG).ecode(exc))
+    code.logexc(logger, eflag, exc, addr=self.addr, include_port=True, **fmtkw)
 
   def close(self) -> None:
     try:
@@ -905,8 +905,8 @@ class UDPBroadcaster(WireBroadcaster):
       return False
 
   def _handle_exc(self, exc: Exception, **fmtkw) -> None:
-    observe_ecode(code := get_ecode(eflag := self.EFLAG, exc))
-    log_ecode_exc(eflag, code, exc, state=self.state, **fmtkw)
+    observe_ecode(code := (eflag := self.EFLAG).ecode(exc))
+    code.logexc(logger, eflag, exc, state=self.state, **fmtkw)
 
 BROADCASTER_CLASSES[UDP] = UDPBroadcaster
 
@@ -948,8 +948,8 @@ class UDPBroadcast:
       self._handle_exc(exc, addr=addr, datasize=datasize, maxsize=self.MAXSIZE)
 
   def _handle_exc(self, exc: Exception, **fmtkw) -> None:
-    observe_ecode(code := get_ecode(eflag := self.EFLAG, exc))
-    log_ecode_exc(eflag, code, exc, include_port=True, **fmtkw)
+    observe_ecode(code := (eflag := self.EFLAG).ecode(exc))
+    code.logexc(logger, eflag, exc, include_port=True, **fmtkw)
 
   def __str__(self) -> str:
     addr_str = format_addr_str(self.addrs and self.addrs[0] or None)
@@ -1002,12 +1002,3 @@ def create_connpool(size: int|None = None) -> Semaphore:
   if size is None:
     size = settings.TCP_MAXCONN
   return Semaphore(max(1, min(size, settings.TCP_MAXCONN)))
-
-from .errors import log_ecode_exc as _log_ecode_exc
-from .errors import log_ecode_msg as _log_ecode_msg
-
-def log_ecode_exc(eflag: EFlag, code: ECode, exc: Exception, **fmtkw) -> None:
-  _log_ecode_exc(logger, eflag, code, exc, **fmtkw)
-
-def log_ecode_msg(eflag: EFlag, code: ECode, msg: str) -> None:
-  _log_ecode_msg(logger, eflag, code, msg)
