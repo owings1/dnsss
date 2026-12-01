@@ -8,7 +8,7 @@ formatters:
   clientresponse:
     format: '%(asctime)s ID:%(id)d [%(server)s] [%(tag)s] %(code)s %(rtime).6f %(q)s %(rrjson)s %(arjson)s %(aujson)s'
 handlers:
-  default:
+  default: &default
     formatter: default
     class: logging.StreamHandler
     stream: ext://sys.stderr
@@ -35,7 +35,6 @@ loggers:
     propagate: no
   dnsss.srvlib:
     level: WARNING
-    handlers: [default]
 root:
   level: INFO
   handlers: [default]

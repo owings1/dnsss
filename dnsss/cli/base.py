@@ -6,6 +6,7 @@ import logging
 from argparse import ArgumentParser, Namespace
 from typing import Annotated, Any, ClassVar, Sequence
 lazy import json
+lazy import logging.config
 lazy import os
 lazy import signal
 lazy import sys
@@ -20,7 +21,7 @@ from pydantic.fields import FieldInfo
 from ..models import *
 lazy from .. import backends, settings
 lazy from ..algs import ResolverType, registry
-lazy from ..utils import WatchedRotatingFileHandler
+lazy from ..utils import WatchedRotatingFileHandler, dmerge
 
 type SubParsers = argparse._SubParsersAction[ArgumentParser]
 
@@ -53,12 +54,21 @@ class BaseCommand:
 
   @classmethod
   def main(cls, args: Sequence[str]|None = None) -> None:
+    cls.init_logging()
     parser = cls.create_parser()
     cmd: ContainerCommand|ConcreteCommand = cls(parser, parser.parse_args(args))
     while isinstance(cmd, ContainerCommand):
       cmd = cmd.command
     cmd.setup()
     cmd.run()
+
+  @classmethod
+  def init_logging(cls, config: dict|None = None) -> None:
+    with settings.LOGGING_CONFIG_FILE.open() as io:
+      conf = yaml.safe_load(io)
+    if config:
+      conf = dmerge(conf, config)
+    logging.config.dictConfig(conf)
 
 class ContainerCommand(BaseCommand):
   commands: ClassVar[dict[str, type[BaseCommand]]] = {}
@@ -125,7 +135,7 @@ class ConcreteCommand[O: CommandOptions](BaseCommand):
   def extend_action(cls, action: argparse.Action, field: FieldInfo) -> None:
     "Autofill an action from a DataModel field"
     if not action.help and (text := field.description or field.title):
-      action.help = text
+      action.help = text.format(settings=settings)
 
   def __init__(self, parser: ArgumentParser, nsopts: Namespace) -> None:
     self.stdout = sys.stdout
@@ -147,35 +157,28 @@ class ClientServerBaseOptions(CommandOptions):
   "Common base class for client and server options"
   algorithm: Annotated[str, BeforeValidator(valalg)] = Field(
     default=settings.DEFAULT_ALGORITHM,
-    validate_default=True,
-    description=f'Resolver algorithm, default {settings.DEFAULT_ALGORITHM}')
-  config: Path|None = Field(
-    default=None,
-    description='Path to YAML config file')
-  output: Path = Field(
-    default=Path('state.yml'),
-    description='File to write state on save, default state.yml')
-  load: Annotated[Path|bool, BeforeValidator(lambda x: x is None or x)] = Field(
-    default=False,
-    description='Load state from file')
-  save: bool = Field(
-    default=False,
-    description='Save state file automatically')
-  format: OutFormat = Field(
-    default=OutFormat[settings.DEFAULT_FORMAT],
-    description=f'Output format, default {settings.DEFAULT_FORMAT}')
-  quiet: bool = Field(
-    default=False,
-    description=f"Don't output report")
-  report: Path|None = Field(
-    default=None,
-    description='Report to file instead of stdout')
-  replog: Path|None = Field(
-    default=None,
-    description='Query response log file')
-  replog_format: LogFormat|None = Field(
-    default=None,
-    description=f'Custom response log format (%-style)')
+    validate_default=True)
+  'Resolver algorithm, default {settings.DEFAULT_ALGORITHM}'
+  config: Path|None = None
+  'Path to YAML config file'
+  output: Path = Path('state.yml')
+  'File to write state on save, default state.yml'
+  load: Annotated[
+    Path|bool,
+    BeforeValidator(lambda x: x is None or x)] = Field(default=False)
+  'Load state from file'
+  save: bool = False
+  'Save state file automatically'
+  format: OutFormat = OutFormat[settings.DEFAULT_FORMAT]
+  "Output format, default {settings.DEFAULT_FORMAT}"
+  quiet: bool = False
+  "Don't output report"
+  report: Path|None = None
+  'Report to file instead of stdout'
+  replog: Path|None = None
+  'Query response log file'
+  replog_format: LogFormat|None = None
+  'Custom response log format (%%-style)'
 
   @property
   def table(self) -> bool:
@@ -259,6 +262,7 @@ class ClientServerBaseCommand[O: ClientServerBaseOptions](ConcreteCommand[O]):
 
   def setup(self) -> None:
     super().setup()
+    self.init_logging(self.config.get('logging'))
     self.logger.info(f'PID: {os.getpid()}')
     self.anomaly: Anomaly|None = None
     self.anomalies = self.config_anomalies(self.config)
@@ -309,6 +313,9 @@ class ClientServerBaseCommand[O: ClientServerBaseOptions](ConcreteCommand[O]):
         return
       with self.opts.config.open() as file:
         config: dict = yaml.safe_load(file) or {} 
+      if config.get('logging') != self.config.get('logging'):
+        self.logger.info(f'Updating logging config')
+        self.init_logging(config.get('logging'))
       # Only consider options from tne config that are reloadable
       implicits = (
         self.options_model.model_validate(

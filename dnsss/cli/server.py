@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
-import time
-from argparse import ArgumentParser
 from typing import ClassVar
+lazy import time
+lazy from argparse import ArgumentParser
+lazy from pathlib import Path
 
 from .. import settings
 from ..models import *
@@ -11,16 +12,19 @@ from .base import ClientServerBaseCommand, ClientServerBaseOptions
 
 
 class ServerOptions(ClientServerBaseOptions):
-  address: IPvAnyAddress = Field(
-    default=IPvAnyAddress(settings.LISTEN_ADDRESS),
-    description=f'Bind address, default {settings.LISTEN_ADDRESS}')
-  port: Port = Field(
-    default=settings.LISTEN_PORT,
-    description=f'Listen port, default {settings.LISTEN_PORT}')
-  workers: int = Field(
-    default=4,
-    gt=0,
-    description='Worker pool size')
+  address: IPvAnyAddress = Field(settings.LISTEN_ADDRESS, validate_default=True)
+  'Bind address, default {settings.LISTEN_ADDRESS}'
+  port: Port|Path = settings.LISTEN_PORT
+  'Listen port, default {settings.LISTEN_PORT}'
+  workers: int = Field(default=4, gt=0)
+  'Worker pool size'
+
+  @field_validator('port', mode='after')
+  @classmethod
+  def _validate_abspath[T: (Port, Path)](cls, value: T) -> T:
+    if isinstance(value, Path) and not value.is_absolute():
+      raise ValueError(f'UDS path must be absolute')
+    return value
 
 class ServerCommand(ClientServerBaseCommand[ServerOptions]):
   options_model: ClassVar = ServerOptions

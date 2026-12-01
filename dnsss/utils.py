@@ -15,6 +15,7 @@ __all__ = [
   'bykey',
   'byvalue',
   'dkpathed',
+  'dmerge',
   'dsorted',
   'dvsorted',
   'LiteralStr',
@@ -57,6 +58,14 @@ def tablestr(*args, **kw) -> LiteralStr:
   "Block literal table string for YAML"
   kw.setdefault('floatfmt', settings.YAML_FLOAT_FMT)
   return LiteralStr(tabulate.tabulate(*args, **kw))
+
+def dmerge(a: dict, b: dict):
+  for k, v in b.items():
+    if k in a and isinstance(a[k], dict) and isinstance(v, dict):
+      dmerge(a[k], v)
+    else:
+      a[k] = v
+  return a
 
 def qnamematches(qname: str, domains: Collection[str]) -> Generator[str]:
   if qname in domains:

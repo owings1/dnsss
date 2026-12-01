@@ -18,6 +18,8 @@ from pydantic import (AfterValidator, BeforeValidator, ConfigDict, Field,
                       field_validator, model_serializer, model_validator)
 lazy import dns.rcode
 
+lazy from .srvlib import WireProto
+
 __all__ = [
   'AfterValidator',
   'Anomaly',
@@ -40,7 +42,6 @@ __all__ = [
   'Port',
   'PositiveFloat',
   'PositiveInt',
-  'Proto',
   'Question',
   'Rcode',
   'RdClass',
@@ -58,8 +59,7 @@ type Rset = list[str]
 type Domain = Annotated[
   str,
   AfterValidator(lambda x: x.strip('.').lower() + '.')]
-type Port = Annotated[PositiveInt, Field(lt=0x10000)]
-type Proto = Literal['TCP', 'UDP']
+type Port = Annotated[int, Field(ge=0, lt=0x10000)]
 type ServersTag = Annotated[
   str,
   Field(pattern=r'^[a-zA-Z\d_.-]+$')]
@@ -200,17 +200,17 @@ class Response(DataModel):
   "Error name hint in case of SERVFAIL"
   peer: str|None = None
   "Peer IP address, if any"
-  proto: Proto|None = None
+  proto: WireProto|None = None
   "Wire protocol, if set"
 
-  @field_serializer('q', 'rrset', 'arset', 'auset', 'code', 'ername', mode='wrap')
+  @field_serializer('q', 'rrset', 'arset', 'auset', 'code', 'ername', 'proto', mode='wrap')
   def _response_fields(self, value: Any, nxt: SerializerFunctionWrapHandler, info: FieldSerializationInfo):
     if info.context and info.context.get('report'):
       if isinstance(value, Question):
         return f'{value.rdclass} {value.rdtype} {value.qname}'
       if isinstance(value, list):
         return len(value)
-    if isinstance(value, (Rcode, ErName)):
+    if isinstance(value, (Rcode, ErName, WireProto)):
       return str(value)
     return nxt(value)
 

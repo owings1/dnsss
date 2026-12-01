@@ -4,11 +4,13 @@ import logging
 from typing import ClassVar, Final
 lazy import json
 lazy from collections import deque
+lazy from functools import partial
 
 lazy import dns.message
 lazy import dns.rcode
 lazy import dns.rrset
 lazy from dns.message import Message
+lazy from pathlib import Path
 
 from . import settings
 from .models import *
@@ -28,7 +30,7 @@ class DualServer:
     self,
     *,
     address: IPvAnyAddress,
-    port: Port,
+    port: Port|Path,
     resolver: ResolverType,
     workers: int = 4,
     reports: bool = False,
@@ -42,23 +44,27 @@ class DualServer:
     self.table = table
 
   def start(self) -> None:
-    logger.info(f'Listen: {self.address}:{self.port}')
     self.pool = WorkerPool(
       name='WirePool',
       pool_size=self.workers,
       queue_size=100)
     self.listeners: list[WireListener] = []
+    acl = ['::/0' if self.address.version == 6 else '0.0.0.0/0']
+    connpool = create_connpool(settings.TCP_MAXCONN)
     for proto in WireProto:
+      if isinstance(self.port, Path) and proto is proto.UDP:
+        port = Path(f'{self.port}.{proto.lower()}')
+      else:
+        port = self.port
       listener_class = LISTENER_CLASSES[proto]
       listener = listener_class(
         name=f'Listener-{proto}',
-        bind=dict(
-          ip=self.address,
-          port=self.port,
-          acl=['::/0' if self.address.version == 6 else '0.0.0.0/0']),
-        dispatcher=Dispatcher(server=self, proto=str(proto)),
+        bind=dict(ip=self.address, port=port, acl=acl),
+        dispatcher=Dispatcher(server=self, proto=proto),
         queue=self.pool,
-        connpool=create_connpool(0x100) if proto == 'TCP' else None)
+        connpool=connpool if proto is proto.TCP else None)
+      listener.fsm.actions[listener.state.RUNNING].append(
+        partial(self.listener_running, listener))
       self.listeners.append(listener)
     self.pool.start()
     for listener in self.listeners:
@@ -72,11 +78,16 @@ class DualServer:
       listener.stop()
     self.pool.stop()
 
+  def listener_running(self, listener: WireListener) -> None:
+    if isinstance(sockname := listener.sockname, tuple):
+      sockname = ':'.join(map(str, sockname))
+    logger.info(f'Listening on {sockname} {listener.PROTO}')
+
 class Dispatcher:
   REQFLAGS: ClassVar = W_NONE
   REPFLAGS: ClassVar = W_NONE
 
-  def __init__(self, *, server: DualServer, proto: Proto) -> None:
+  def __init__(self, *, server: DualServer, proto: WireProto) -> None:
     self.server = server
     self.proto = proto
 

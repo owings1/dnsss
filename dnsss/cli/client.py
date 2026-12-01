@@ -28,26 +28,21 @@ class UserHupping(Exception):
   pass
 
 class ClientOptions(ClientServerBaseOptions):
-  interval: NonNegativeFloat = Field(
-    default=0.0,
-    description='Poll interval')
-  count: NonNegativeInt = Field(
-    default=0,
-    description='Number of queries after which to quit')
-  sequential: bool = Field(
-    default=False,
-    description=(
-      'Iterate once over questions in sequence order, then quit. '
-      'If count is non-zero, it is treated as max'))
-  skip: NonNegativeInt = Field(
-    default=0,
-    description='In sequential mode, the offset at which to start')
-  threads: PositiveInt = Field(
-    default=1,
-    description='Number of threads to use')
-  qps_max: NonNegativeFloat = Field(
-    default=0.0,
-    description='Max queries per second')
+  interval: NonNegativeFloat = 0.0
+  'Poll interval'
+  count: NonNegativeInt = 0
+  'Number of queries after which to quit'
+  sequential: bool = False
+  """
+  Iterate once over questions in sequence order, then quit. 
+  If count is non-zero, it is treated as max
+  """
+  skip: NonNegativeInt = 0
+  'In sequential mode, the offset at which to start'
+  threads: PositiveInt = 1
+  'Number of threads to use'
+  qps_max: NonNegativeFloat = 0.0
+  'Max queries per second'
 
 class ClientCommand(ClientServerBaseCommand[ClientOptions]):
   logger: ClassVar = logging.getLogger(f'dnsss.client')
@@ -168,13 +163,17 @@ class ClientCommand(ClientServerBaseCommand[ClientOptions]):
     except:
       self.logger.exception(f'Query failed')
     else:
-      extra = dict(ername='')|rep.report()|rep.q.report()|dict(
-        rrjson=json.dumps(rep.rrset),
-        arjson=json.dumps(rep.arset),
-        aujson=json.dumps(rep.auset))
+      repreport = None
       if main:
-        report = dict(query=rep.report())
-      self.replog.info('%(code)s', dict(code=rep.code), extra=extra)
+        repreport = rep.report()
+        report = dict(query=repreport)
+      if self.opts.replog:
+        repreport = repreport or rep.report()
+        extra = dict(ername='')|repreport|rep.q.report()|dict(
+          rrjson=json.dumps(rep.rrset[:10]),
+          arjson=json.dumps(rep.arset[:10]),
+          aujson=json.dumps(rep.auset[:10]))
+        self.replog.info('%(code)s', dict(code=rep.code), extra=extra)
       with self._lock:
         if self.anomaly:
           if self.anomaly.limit is not None:

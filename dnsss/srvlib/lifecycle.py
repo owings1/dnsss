@@ -158,7 +158,7 @@ class ComponentSupervisor:
 class Transition[S: enum.IntEnum](NamedTuple):
   next_state: S
 
-type Callbacks = Sequence[Callback]
+type Callbacks = list[Callback]
 type Actions[S: enum.IntEnum] = Mapping[S, Callbacks|None]|Sequence[Callbacks|None]
 type Matrix[S: enum.IntEnum, E: enum.IntEnum] = Mapping[tuple[S, E], Transition[S]]
 
@@ -212,7 +212,7 @@ class FSMachine[S: enum.IntEnum, E: enum.IntEnum]:
         it = enumerate(actions)
       for state, callbacks in it:
         if callbacks is not None:
-          self.actions[self.State(state)] = tuple(callbacks)
+          self.actions[self.State(state)] = list(callbacks)
     self.actions: tuple[Callbacks|None, ...] = tuple(self.actions)
     self.rebuild_masks()
 

@@ -123,7 +123,7 @@ class WireResponse(Protocol):
   flags: WFlag = ...
   addr: WireAddr = ...
   def send(self, data: Sendable) -> None: ...
-  def close(self) -> None: ...
+  def close(self, *, reject: bool = False) -> None: ...
 
 class WireBroadcast(Protocol):
   MAXSIZE: ClassVar[int] = ...
@@ -153,6 +153,7 @@ class WireTransaction(NamedTuple):
       if self.expired():
         return TaskResult(WTCode.DROP_TTL_EXPIRED)
       if not self.aclcheck():
+        self.rep.close(reject=True)
         return TaskResult(WTCode.DROP_ACL_DENIED)
       self.dispatcher.dispatch(self.req, self.rep)
       return TaskResult(WTCode.SUCCESS)
@@ -290,6 +291,11 @@ class WireListener(InflightMixin, DefaultSupervisorDelegateMixin):
   def acl(self) -> list[IPvAnyNetwork]:
     return UDSACL if self.bind.is_uds else self.bind.acl
 
+  @property
+  def sockname(self) -> WireAddr|str|None:
+    if self.running and (sock := self.sock) is not None:
+      return sock.getsockname()
+
   def _submit(self, req: WireRequest, rep: WireResponse) -> None:
     if inflight := self.inflight:
       release = inflight.release
@@ -301,11 +307,13 @@ class WireListener(InflightMixin, DefaultSupervisorDelegateMixin):
     except:
       if release is not None:
         release()
+      rep.close(reject=True)
       raise
 
   def _transaction(self, req: WireRequest, rep: WireResponse, *, release_cb: Callback|None) -> WireTransaction:
     req.flags |= self.reqflags
     rep.flags |= self.repflags
+    rep.flags &= ~(W_CLOSED|W_DATA_SENT)
     return WireTransaction(
       req=req,
       rep=rep,
@@ -347,6 +355,8 @@ class WireListener(InflightMixin, DefaultSupervisorDelegateMixin):
     else:
       self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
       self.sock.bind((str(self.bind.ip), self.bind.port))
+    if not self.acl:
+      logger.warning(f'Empty network ACL, all connections will be dropped.')
 
   def _setup_inflight(self) -> None:
     self.inflight = Inflight(
@@ -402,6 +412,7 @@ class WireListener(InflightMixin, DefaultSupervisorDelegateMixin):
           listener._setup_inflight,
           listener._start_thread,
         ],
+        State.RUNNING: [],
         State.DRAINING: [
           listener._drain_socket,
         ],
@@ -740,7 +751,7 @@ class UDPResponse:
     observe_ecode(code := (eflag := self.EFLAG).ecode(exc))
     code.logexc(logger, eflag, exc, addr=self.addr, **fmtkw)
 
-  def close(self) -> None:
+  def close(self, *, reject: bool = False) -> None:
     self.flags |= W_CLOSED
 
 RESPONSE_CLASSES[UDP] = UDPResponse
@@ -748,6 +759,8 @@ RESPONSE_CLASSES[UDP] = UDPResponse
 class TCPResponse:
   MAXSIZE: ClassVar[int] = settings.TCP_MAXLEN
   EFLAG: ClassVar[EFlag] = TCP|REP
+  # l_onoff = 1 (enable linger), l_linger = 0 (0-second timeout -> send RST)
+  REJECTBUF: ClassVar[bytes] = struct.pack(b'2i', 1, 0)
   __slots__ = ('addr', 'conn', 'flags')
 
   def __init__(
@@ -788,9 +801,14 @@ class TCPResponse:
     observe_ecode(code := (eflag := self.EFLAG).ecode(exc))
     code.logexc(logger, eflag, exc, addr=self.addr, include_port=True, **fmtkw)
 
-  def close(self) -> None:
+  def close(self, *, reject: bool = False) -> None:
+    if W_CLOSED in self.flags:
+      return
     try:
-      self.conn.shutdown(socket.SHUT_WR)
+      if reject:
+        self.conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, self.REJECTBUF)
+      else:
+        self.conn.shutdown(socket.SHUT_WR)
     except OSError:
       pass
     finally:
